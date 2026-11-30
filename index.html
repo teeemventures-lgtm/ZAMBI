@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cocoa Chat</title>
+<style>
+:root{--black:#0e0b09;--panel:#1a1411;--brown:#7a4a2b;--tan:#c9a284;--white:#fbf8f5}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{font:15px system-ui,sans-serif;background:var(--black);color:var(--white);height:100dvh}
+button,input{font:inherit;color:inherit}
+button{background:var(--brown);border:0;border-radius:20px;padding:9px 14px;cursor:pointer}
+button.plain{background:none;padding:6px 8px}
+input{background:#2a201a;border:1px solid #3d2d22;border-radius:20px;padding:10px 14px;min-width:0}
+#app{display:flex;height:100%}
+aside{width:300px;background:var(--panel);border-right:1px solid #3d2d22;display:flex;flex-direction:column;gap:10px;padding:14px;overflow:auto}
+h1{font-size:20px;color:var(--tan)}
+aside form{display:flex;flex-direction:column;gap:8px}
+.room{display:flex;justify-content:space-between;background:#2a201a;border-radius:12px;text-align:left;width:100%}
+.room.on{background:var(--brown)}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+header,footer{background:var(--panel);padding:10px;display:flex;gap:8px;align-items:center}
+header div{flex:1;min-width:0}
+header small{display:block;color:var(--tan)}
+#search{width:130px}
+#msgs{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:78%;align-self:flex-start;background:var(--white);color:var(--black);border-radius:14px;padding:8px 11px;overflow-wrap:anywhere;white-space:pre-wrap}
+.msg.mine{align-self:flex-end;background:var(--brown);color:var(--white)}
+.msg b{display:block;font-size:12px;color:var(--brown)}
+.mine b{color:#f0dccd}
+.msg img{display:block;max-width:100%;border-radius:8px}
+.msg audio{max-width:100%}
+.quote{border-left:3px solid var(--tan);padding-left:7px;font-size:13px;opacity:.8}
+.meta{font-size:11px;opacity:.75;text-align:right;white-space:normal}
+.meta button{background:none;padding:0 0 0 8px;font-size:11px;text-decoration:underline}
+footer input[type=text]{flex:1}
+#replying{background:#2a201a;padding:6px 14px;font-size:13px;display:flex;justify-content:space-between}
+#emojis{background:var(--panel);padding:4px 10px}
+#auth{max-width:340px;margin:auto;padding:60px 16px;text-align:center}
+#auth form{display:flex;flex-direction:column;gap:10px;margin:18px 0}
+.empty{margin:auto;color:var(--tan);text-align:center;padding:20px}
+#back{display:none}
+@media(max-width:700px){aside{width:100%}main{display:none}#app.open aside{display:none}#app.open main{display:flex}#back{display:inline}#search{width:80px}}
+</style>
+</head>
+<body>
+<div id="auth" hidden>
+  <h1>● Cocoa Chat</h1>
+  <form id="step1">
+    <input id="contact" placeholder="Email or phone number" autocomplete="username" required>
+    <button>Send me a code</button>
+  </form>
+  <form id="step2" hidden>
+    <p id="sent"></p>
+    <input id="otp" placeholder="6-digit code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required>
+    <input id="name" placeholder="Your name (new accounts)" maxlength="30">
+    <button>Verify</button>
+    <button type="button" id="change">Start again</button>
+  </form>
+  <p id="error" role="alert"></p>
+</div>
+<div id="app" hidden>
+  <aside>
+    <h1>● Cocoa Chat</h1>
+    <small id="who"></small>
+    <form id="join">
+      <input id="code" placeholder="Friend's email or phone">
+      <button>Send chat request</button>
+    </form>
+    <section id="requests"><h2>Incoming chat requests</h2><div id="incoming"><small>No pending requests.</small></div></section>
+    <div id="rooms"></div>
+    <button id="logout">Sign out</button>
+  </aside>
+  <main>
+    <div class="empty" id="empty">Send a chat request. You can message each other after they accept.</div>
+    <header hidden id="head">
+      <button class="plain" id="back" aria-label="Back">←</button>
+      <div><strong id="title"></strong><small id="status"></small></div>
+      <input id="search" placeholder="Search">
+      
+    </header>
+    <div id="msgs" hidden></div>
+    <div id="replying" hidden><span></span><button class="plain" aria-label="Cancel reply">✕</button></div>
+    <div id="emojis" hidden></div>
+    <footer hidden id="foot">
+      <button class="plain" id="emoji" aria-label="Emoji">😊</button>
+      <button class="plain" id="photo" aria-label="Send photo">📷</button>
+      <input type="file" id="file" accept="image/*" hidden>
+      <input type="text" id="text" placeholder="Message" maxlength="4000">
+      <button class="plain" id="mic" aria-label="Record voice note">🎤</button>
+      <button id="send">Send</button>
+    </footer>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let rooms = [], room = "", ws, reply = "", typingTimer, lastTyping = 0, online = "", recorder, me = null, poll;
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+async function api(path, body) {
+  const r = await fetch("/api/" + path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || "Something went wrong.");
+  return d;
+}
+async function start() {
+  try { me = await api("me"); } catch { $("auth").hidden = false; return; }
+  $("auth").hidden = true; $("app").hidden = false;
+  $("who").textContent = me.name + " · " + me.contact;
+  await refresh(); poll = setInterval(refresh, 10000);
+}
+async function refresh() {
+  try { rooms = await api("chats"); drawRooms(); } catch {}
+  try { const requests = await api("chat-requests/incoming"); drawRequests(requests); } catch {}
+}
+function drawRequests(items) {
+  const host = $("incoming"); host.replaceChildren();
+  if (!items.length) { host.append(el("small", "", "No pending requests.")); return; }
+  for (const r of items) {
+    const row = el("div", "request"), name = el("span", "", `${r.name} · ${r.peer}`);
+    const accept = el("button", "", "Accept"), decline = el("button", "", "Decline");
+    accept.onclick = async () => { accept.disabled = true; try { const d = await api("chat-requests/accept", { id: r.id }); await refresh(); open(d.room, r.name || r.peer); } catch (e) { alert(e.message); accept.disabled = false; } };
+    decline.onclick = async () => { decline.disabled = true; try { await api("chat-requests/decline", { id: r.id }); await refresh(); } catch (e) { alert(e.message); decline.disabled = false; } };
+    row.append(name, accept, decline); host.append(row);
+  }
+}
+function drawRooms() {
+  $("rooms").replaceChildren(...rooms.map(c => {
+    const b = el("button", "room" + (c.room === room ? " on" : ""), c.peer);
+    b.onclick = () => open(c.room, c.peer);
+    return b;
+  }));
+}
+function open(id, peer) {
+  room = id; drawRooms();
+  ["head", "msgs", "foot"].forEach(i => $(i).hidden = false);
+  $("empty").hidden = true; $("app").classList.add("open");
+  $("title").textContent = peer; $("msgs").replaceChildren(); $("search").value = ""; setReply("");
+  connect();
+}
+function connect() {
+  if (ws) { ws.onclose = null; ws.close(); }
+  online = ""; $("status").textContent = "Connecting…";
+  ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/" + room);
+  ws.onopen = () => ws.send(JSON.stringify({ type: "join" }));
+  ws.onclose = () => { $("status").textContent = "Reconnecting…"; setTimeout(connect, 3000); };
+  ws.onmessage = e => {
+    const d = JSON.parse(e.data);
+    if (d.type === "history") $("msgs").replaceChildren();
+    if (d.type === "message") add(d.message);
+    if (d.type === "deleted") document.querySelector(`[data-id="${d.id}"]`)?.remove();
+    if (d.type === "presence") { online = "Online: " + d.names.join(", "); $("status").textContent = online; }
+    if (d.type === "typing") {
+      $("status").textContent = d.name + " is typing…";
+      clearTimeout(typingTimer); typingTimer = setTimeout(() => $("status").textContent = online, 1500);
+    }
+  };
+}
+function add(m) {
+  const box = el("div", "msg" + (m.mine ? " mine" : ""));
+  box.dataset.id = m.id;
+  if (!m.mine) box.append(el("b", "", m.name));
+  if (m.reply) box.append(el("div", "quote", m.reply));
+  if (m.kind === "text") box.append(el("div", "", m.body));
+  else {
+    const media = el(m.kind === "image" ? "img" : "audio");
+    media.src = m.body; media.controls = true; media.alt = "Photo";
+    box.append(media);
+  }
+  const meta = el("div", "meta", new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (m.mine ? " ✓" : ""));
+  const r = el("button", "", "Reply");
+  r.onclick = () => setReply(m.name + ": " + (m.kind === "text" ? m.body : m.kind === "image" ? "Photo" : "Voice note"));
+  meta.append(r);
+  if (m.mine) {
+    const x = el("button", "", "Delete");
+    x.onclick = () => confirm("Delete this message for everyone?") && emit({ type: "delete", id: m.id });
+    meta.append(x);
+  }
+  box.append(meta);
+  $("msgs").append(box);
+  box.scrollIntoView({ block: "end" });
+}
+function setReply(t) { reply = t.slice(0, 120); $("replying").hidden = !t; $("replying").firstChild.textContent = reply; }
+function emit(data) {
+  if (ws?.readyState !== 1) { alert("Not connected yet. Try again."); return false; }
+  ws.send(JSON.stringify(data)); return true;
+}
+function post(kind, body) {
+  if (emit({ type: "message", kind, body, reply })) { setReply(""); return true; }
+}
+async function uploadMedia(file) {
+  const form = new FormData(); form.append("file", file);
+  const response = await fetch(`/api/media?room=${encodeURIComponent(room)}`, { method: "POST", body: form });
+  const data = await response.json(); if (!response.ok) throw new Error(data.error || "Upload failed.");
+  return data;
+}
+function sendText() { const t = $("text").value.trim(); if (t && post("text", t)) $("text").value = ""; }
+
+async function guard(form, work) {
+  const button = form.querySelector("button"); button.disabled = true; $("error").textContent = "";
+  try { await work(); } catch (e) { $("app").hidden ? $("error").textContent = e.message : alert(e.message); }
+  button.disabled = false;
+}
+$("step1").onsubmit = e => {
+  e.preventDefault();
+  guard(e.target, async () => {
+    await api("request-code", { contact: $("contact").value });
+    $("sent").textContent = "We sent a code to " + $("contact").value;
+    $("step1").hidden = true; $("step2").hidden = false; $("otp").focus();
+  });
+};
+$("step2").onsubmit = e => {
+  e.preventDefault();
+  guard(e.target, async () => {
+    await api("verify", { contact: $("contact").value, code: $("otp").value, name: $("name").value });
+    await start();
+  });
+};
+$("change").onclick = () => { $("step2").hidden = true; $("step1").hidden = false; $("otp").value = ""; $("error").textContent = ""; };
+$("join").onsubmit = e => {
+  e.preventDefault();
+  guard(e.target, async () => {
+    const result = await api("chat-requests", { contact: $("code").value });
+    $("code").value = ""; alert(result.message || "Chat request sent."); await refresh();
+  });
+};
+$("logout").onclick = async () => { try { await api("logout", {}); location.reload(); } catch (e) { alert(e.message); } };
+$("send").onclick = sendText;
+$("text").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) sendText(); };
+$("text").oninput = () => { if (Date.now() - lastTyping > 1000 && ws?.readyState === 1) { lastTyping = Date.now(); emit({ type: "typing" }); } };
+for (const e of ["😀", "😂", "😍", "🙏", "👍", "❤️", "🎉", "😢"]) {
+  const b = el("button", "plain", e);
+  b.onclick = () => { $("text").value += e; $("text").focus(); };
+  $("emojis").append(b);
+}
+$("emoji").onclick = () => $("emojis").hidden = !$("emojis").hidden;
+$("photo").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const f = $("file").files[0]; $("file").value = "";
+  if (!f) return;
+  try {
+    const img = await createImageBitmap(f), s = Math.min(1, 1200 / Math.max(img.width, img.height));
+    const c = el("canvas"); c.width = img.width * s; c.height = img.height * s;
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    c.toBlob(async blob => {
+      if (!blob) return alert("Could not prepare that photo.");
+      try { const uploaded = await uploadMedia(new File([blob], "photo.jpg", { type: "image/jpeg" })); post("image", uploaded.url); }
+      catch (e) { alert(e.message); }
+    }, "image/jpeg", .75);
+  } catch { alert("Could not read that photo."); }
+};
+$("mic").onclick = async () => {
+  if (recorder?.state === "recording") return recorder.stop();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [], target = room;
+    const rec = recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = () => {
+      stream.getTracks().forEach(t => t.stop()); $("mic").textContent = "🎤";
+      if (target !== room) return;
+      const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+      const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
+      uploadMedia(new File([blob], `voice.${ext}`, { type: blob.type })).then(uploaded => post("audio", uploaded.url)).catch(e => alert(e.message));
+    };
+    rec.start(); $("mic").textContent = "⏹️";
+    setTimeout(() => rec.state === "recording" && rec.stop(), 60000);
+  } catch { alert("Microphone not available."); }
+};
+$("replying").lastChild.onclick = () => setReply("");
+$("search").oninput = () => {
+  const q = $("search").value.toLowerCase();
+  document.querySelectorAll(".msg").forEach(m => m.hidden = !m.textContent.toLowerCase().includes(q));
+};
+$("back").onclick = () => $("app").classList.remove("open");
+start();
+</script>
+</body>
+</html>

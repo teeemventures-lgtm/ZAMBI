@@ -1,0 +1,14 @@
+{
+  "name": "cocoa-accounts",
+  "main": "src/index.js",
+  "compatibility_date": "2026-01-01",
+  "keep_vars": true,
+  "assets": { "directory": "./public" },
+  "observability": { "enabled": true },
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "cocoa-accounts-media" }],
+  "durable_objects": { "bindings": [
+    { "name": "ROOMS", "class_name": "ChatRoom" },
+    { "name": "ACCOUNTS", "class_name": "Accounts" }
+  ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatRoom", "Accounts"] }]
+}
